@@ -12,7 +12,7 @@ namespace eos.core.configuration
 {
   public class Configuration
   {
-    private JsonObject _config;
+    private JsonObject _config = new();
     private static List<Type> s_partsRegistry = new();
     private static JsonSerializerOptions s_jsonSerializerOptions = new() { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.Never };
 
@@ -83,6 +83,7 @@ namespace eos.core.configuration
       }
       string text = JsonSerializer.Serialize(_config, s_jsonSerializerOptions);
       string path = GetConfigFilePath();
+      Directory.CreateDirectory(Path.GetDirectoryName(path)!);
       await File.WriteAllTextAsync(path, text, Encoding.UTF8);
       Console.WriteLine($"Saved {path}");
     }

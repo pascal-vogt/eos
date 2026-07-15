@@ -49,5 +49,20 @@
 
     [Option("check-presence", HelpText = "Check if the presence matches the logged hours")]
     public bool CheckPresence { get; set; }
+
+    [Option("count-away-meals", HelpText = "Count meals away from home (presence != @home)")]
+    public bool CountAwayMeals { get; set; }
+
+    [Option("import", HelpText = "Import work logs from a Vertec Excel export file")]
+    public string ImportFile { get; set; }
+
+    [Option("compare-tempo", HelpText = "Compare Vertec hours for a project/phase against Tempo hours (amounts only)")]
+    public bool CompareTempo { get; set; }
+
+    [Option("project", HelpText = "Project code filter (substring), used by --compare-tempo")]
+    public string Project { get; set; }
+
+    [Option("phase", HelpText = "Phase code filter (substring), used by --compare-tempo")]
+    public string Phase { get; set; }
   }
 }

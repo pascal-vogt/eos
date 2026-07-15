@@ -3,7 +3,6 @@
   using System.Collections.Generic;
   using System.Linq;
   using System.Threading.Tasks;
-  using System.Xml;
   using configuration;
   using requests;
 
@@ -24,40 +23,25 @@
 
     public override async Task<List<HolidayEntry>> LoadDataRemotely()
     {
-      var request = new VertecRequest
-      {
-        Ocl = $"abwesenheit",
-        Members = new[] { "datum", "bisDatum", "beschreibung" },
-        Expressions = new KeyValuePair<string, string>[] { },
-      };
-
-      var xmlDoc = await _vertecRequestsManager.Execute(request);
+      var results = await _vertecRequestsManager.Query("/objects/abwesenheit", members: new[] { "datum", "bisDatum", "beschreibung" });
 
       var entries = new List<HolidayEntry>();
-      foreach (XmlElement leistung in xmlDoc.DocumentElement.ChildNodes[0].ChildNodes[0].ChildNodes)
+      foreach (var result in results)
       {
         var entry = new HolidayEntry();
         entries.Add(entry);
-        foreach (XmlNode node in leistung.ChildNodes)
-        {
-          var propertyTag = node as XmlElement;
-          if (propertyTag == null)
-          {
-            continue;
-          }
 
-          switch (propertyTag.Name)
-          {
-            case "datum":
-              entry.FromDate = propertyTag.InnerText; // yyyy-MM-dd format
-              break;
-            case "bisDatum":
-              entry.ToDate = propertyTag.InnerText; // yyyy-MM-dd format
-              break;
-            case "beschreibung":
-              entry.Name = propertyTag.InnerText;
-              break;
-          }
+        if (result.Values.TryGetValue("datum", out var datum))
+        {
+          entry.FromDate = datum; // yyyy-MM-dd format
+        }
+        if (result.Values.TryGetValue("bisDatum", out var bisDatum))
+        {
+          entry.ToDate = bisDatum; // yyyy-MM-dd format
+        }
+        if (result.Values.TryGetValue("beschreibung", out var beschreibung))
+        {
+          entry.Name = beschreibung;
         }
       }
 

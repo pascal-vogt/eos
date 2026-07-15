@@ -5,7 +5,6 @@
   using System.Linq;
   using System.Text.RegularExpressions;
   using System.Threading.Tasks;
-  using System.Xml;
   using configuration;
   using requests;
 
@@ -65,38 +64,39 @@
       var nextMonth = new DateTime(cacheKey.Year, cacheKey.Month, 1).AddMonths(1);
       string timeRestriction =
         $"(von >= encodeDate({cacheKey.Year},{cacheKey.Month},1)) and (von < encodeDate({nextMonth.Year},{nextMonth.Month},1))";
-      var request = new VertecRequest
-      {
-        Ocl = $"projektBearbeiter->select(loginName = '{this._vertecConfig.User}').praesenzzeiten->select({timeRestriction})",
-        Members = new[] { "von", "bis", "text" },
-        Expressions = Array.Empty<KeyValuePair<string, string>>(),
-      };
-      var xmlDoc = await this._vertecRequestsManager.Execute(request);
+
+      long userId = await this._vertecRequestsManager.GetCurrentUserId();
+      var results = await this._vertecRequestsManager.Query(
+        $"/objects/projektbearbeiter/{userId}",
+        $"praesenzzeiten->select({timeRestriction})",
+        new[] { "von", "bis", "text" }
+      );
 
       var entries = new List<Presence>();
-      foreach (XmlElement presenceElement in xmlDoc.DocumentElement.ChildNodes[0].ChildNodes[0].ChildNodes)
+      foreach (var result in results)
       {
         var entry = new Presence();
         entries.Add(entry);
-        foreach (XmlNode node in presenceElement.ChildNodes)
-        {
-          if (node is not XmlElement propertyTag)
-          {
-            continue;
-          }
 
-          switch (propertyTag.Name)
+        if (result.Values.TryGetValue("von", out var von) && !string.IsNullOrWhiteSpace(von))
+        {
+          if (von.EndsWith('Z'))
           {
-            case "von":
-              entry.From = propertyTag.InnerText; // yyyy-MM-dd format
-              break;
-            case "bis":
-              entry.To = propertyTag.InnerText; // yyyy-MM-dd format
-              break;
-            case "text":
-              entry.Text = propertyTag.InnerText;
-              break;
+            von = von[..^1];
           }
+          entry.From = von;
+        }
+        if (result.Values.TryGetValue("bis", out var bis) && !string.IsNullOrWhiteSpace(bis))
+        {
+          if (bis.EndsWith('Z'))
+          {
+            bis = bis[..^1];
+          }
+          entry.To = bis;
+        }
+        if (result.Values.TryGetValue("text", out var text))
+        {
+          entry.Text = text;
         }
       }
 

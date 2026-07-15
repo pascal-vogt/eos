@@ -5,7 +5,6 @@
   using System.Linq;
   using System.Text.RegularExpressions;
   using System.Threading.Tasks;
-  using System.Xml;
   using configuration;
   using requests;
 
@@ -76,48 +75,48 @@
     {
       string timeRestriction =
         $"(datum >= encodeDate({rangeStart.Year},{rangeStart.Month},{rangeStart.Day})) and (datum <= encodeDate({rangeEnd.Year},{rangeEnd.Month},{rangeEnd.Day}))";
-      var request = new VertecRequest
-      {
-        Ocl = $"projektBearbeiter->select(loginName = '{this._vertecConfig.User}').{collectionName}->select({timeRestriction})",
-        Members = new[] { "datum", "text", "minutenint", "creationDateTime" },
-        Expressions = new[] { new KeyValuePair<string, string>("projekt", "projekt.code"), new KeyValuePair<string, string>("phase", "phase.code") },
-      };
-      var xmlDoc = await this._vertecRequestsManager.Execute(request);
+
+      long userId = await this._vertecRequestsManager.GetCurrentUserId();
+      var results = await this._vertecRequestsManager.Query(
+        $"/objects/projektbearbeiter/{userId}",
+        $"{collectionName}->select({timeRestriction})",
+        new[] { "datum", "text", "minutenInt", "creationDateTime" },
+        new[] { new KeyValuePair<string, string>("projekt", "projekt.code"), new KeyValuePair<string, string>("phase", "phase.code") }
+      );
 
       var entries = new List<WorkLogEntry>();
-      foreach (XmlElement leistung in xmlDoc.DocumentElement.ChildNodes[0].ChildNodes[0].ChildNodes)
+      foreach (var result in results)
       {
         var entry = new WorkLogEntry();
         entries.Add(entry);
-        foreach (XmlNode node in leistung.ChildNodes)
-        {
-          var propertyTag = node as XmlElement;
-          if (propertyTag == null)
-          {
-            continue;
-          }
 
-          switch (propertyTag.Name)
+        if (result.Values.TryGetValue("datum", out var datum))
+        {
+          entry.Date = datum; // yyyy-MM-dd format
+        }
+        if (result.Values.TryGetValue("minutenInt", out var minutenInt) && !string.IsNullOrEmpty(minutenInt))
+        {
+          entry.Hours = int.Parse(minutenInt) / 60m;
+        }
+        if (result.Values.TryGetValue("text", out var text))
+        {
+          entry.Description = text;
+        }
+        if (result.Values.TryGetValue("projekt", out var projekt))
+        {
+          entry.Project = projekt;
+        }
+        if (result.Values.TryGetValue("phase", out var phase))
+        {
+          entry.Phase = phase;
+        }
+        if (result.Values.TryGetValue("creationDateTime", out var creationDateTime) && !string.IsNullOrEmpty(creationDateTime))
+        {
+          if (creationDateTime.EndsWith('Z'))
           {
-            case "datum":
-              entry.Date = propertyTag.InnerText; // yyyy-MM-dd format
-              break;
-            case "minutenInt":
-              entry.Hours = int.Parse(propertyTag.InnerText) / 60m;
-              break;
-            case "text":
-              entry.Description = propertyTag.InnerText;
-              break;
-            case "projekt":
-              entry.Project = propertyTag.InnerText;
-              break;
-            case "phase":
-              entry.Phase = propertyTag.InnerText;
-              break;
-            case "creationDateTime":
-              entry.CreaDate = propertyTag.InnerText;
-              break;
+            creationDateTime = creationDateTime[..^1];
           }
+          entry.CreaDate = creationDateTime;
         }
       }
 

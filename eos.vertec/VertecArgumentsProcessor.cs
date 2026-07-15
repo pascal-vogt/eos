@@ -37,7 +37,11 @@ public class VertecArgumentsProcessor : AbstractArgumentProcessor<VertecOptions>
       to = today;
     }
 
-    if (o.InitCache)
+    if (o.ImportFile != null)
+    {
+      await vertec.ImportFromExcel(o.ImportFile);
+    }
+    else if (o.InitCache)
     {
       await vertec.InitCache();
     }
@@ -75,6 +79,14 @@ public class VertecArgumentsProcessor : AbstractArgumentProcessor<VertecOptions>
     else if (o.CheckPresence)
     {
       await vertec.CheckPresence(from, to);
+    }
+    else if (o.CountAwayMeals)
+    {
+      await vertec.CountAwayMeals(from, to);
+    }
+    else if (o.CompareTempo)
+    {
+      await vertec.CompareTempo(o.Project, o.Phase, from, to);
     }
   }
 }

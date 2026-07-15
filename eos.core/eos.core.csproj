@@ -17,7 +17,6 @@
 
     <ItemGroup>
       <ProjectReference Include="..\eos.jira.openapi\eos.jira.openapi.csproj" />
-      <ProjectReference Include="..\eos.kompass.openapi\eos.kompass.openapi.csproj" />
     </ItemGroup>
 
 </Project>

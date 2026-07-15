@@ -12,6 +12,7 @@
     <ItemGroup>
       <ProjectReference Include="..\eos.core\eos.core.csproj" />
       <ProjectReference Include="..\eos.database\eos.database.csproj" />
+      <ProjectReference Include="..\eos.tempo\eos.tempo.csproj" />
       <ProjectReference Include="..\eos.vertec\eos.vertec.csproj" />
     </ItemGroup>
 

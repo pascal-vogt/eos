@@ -1,7 +1,6 @@
-﻿using System.Text;
-using System.Text.RegularExpressions;
-using System.Web;
-using System.Xml;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
 using eos.core.configuration;
 using eos.vertec;
 
@@ -11,39 +10,178 @@ namespace eos.core.vertec.requests
   {
     private readonly VertecConfig _vertecConfig;
     private readonly HttpClient _httpClient;
-    private string _jsonWebToken;
+    private readonly string _restBase;
+    private string? _apiToken;
+    private long? _currentUserId;
 
     public VertecRequestsManager(Configuration configuration)
     {
       this._vertecConfig = configuration.Get<VertecConfig>();
       this._httpClient = new HttpClient();
+      this._restBase = $"{this._vertecConfig.BaseUrl}/api/webservice/REST";
     }
 
-    private async Task EnsureLoggedIn()
+    private void EnsureAuthenticated()
     {
-      if (this._jsonWebToken == null)
+      if (this._apiToken == null)
       {
-        await this.Login();
+        this._apiToken = GetVertecApiToken();
+        this._httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", this._apiToken);
       }
     }
 
-    private async Task Login()
+    // The REST API identifies the caller by the API token, so all per-user queries are anchored on the
+    // current user's object id (cached for the lifetime of the process).
+    public async Task<long> GetCurrentUserId()
     {
-      string vertecPassword = GetVertecPassword(this._vertecConfig);
+      if (this._currentUserId.HasValue)
+      {
+        return this._currentUserId.Value;
+      }
 
-      string userNameUrlEncoded = HttpUtility.UrlEncode(this._vertecConfig.User);
-      string passwordUrlEncoded = HttpUtility.UrlEncode(vertecPassword);
-      var result = await this._httpClient.PostAsync(
-        $"{this._vertecConfig.BaseUrl}/auth/xml",
-        new StringContent($"vertec_username={userNameUrlEncoded}&password={passwordUrlEncoded}", Encoding.UTF8)
-      );
-      this._jsonWebToken = await result.Content.ReadAsStringAsync();
+      this.EnsureAuthenticated();
+
+      using var response = await this._httpClient.GetAsync($"{this._restBase}/functions/currentuser");
+      response.EnsureSuccessStatusCode();
+      await using var stream = await response.Content.ReadAsStreamAsync();
+      using var doc = await JsonDocument.ParseAsync(stream);
+
+      var root = doc.RootElement;
+      var user = root.ValueKind == JsonValueKind.Array ? root[0] : root;
+      if (!user.TryGetProperty("objid", out var objId))
+      {
+        throw new Exception("Vertec /functions/currentuser response did not contain an objid");
+      }
+
+      this._currentUserId = objId.ValueKind == JsonValueKind.Number ? objId.GetInt64() : long.Parse(objId.GetString()!);
+      return this._currentUserId.Value;
     }
 
-    public static string GetVertecPassword(VertecConfig configuration)
+    // Runs a GET against the REST API and returns the result objects with their members already stringified.
+    //   path        e.g. "/objects/projektbearbeiter/1588" or "/objects/abwesenheit" or "/functions/currentuser"
+    //   ocl         optional OCL expression evaluated in the context of the addressed object(s)
+    //   members     fields to include (mapped to result_members)
+    //   expressions aliased OCL expressions (mapped to result_ocl:<alias>=<expr>)
+    public async Task<List<VertecResultObject>> Query(
+      string path,
+      string? ocl = null,
+      IEnumerable<string>? members = null,
+      IEnumerable<KeyValuePair<string, string>>? expressions = null
+    )
     {
-      var pass = new StringBuilder();
-      Console.Write($"Vertec password for {configuration.User}:");
+      this.EnsureAuthenticated();
+
+      string url = this.BuildUrl(path, ocl, members, expressions);
+
+      using var response = await this._httpClient.GetAsync(url);
+      response.EnsureSuccessStatusCode();
+      await using var stream = await response.Content.ReadAsStreamAsync();
+      using var doc = await JsonDocument.ParseAsync(stream);
+
+      return Materialize(doc.RootElement);
+    }
+
+    private string BuildUrl(string path, string? ocl, IEnumerable<string>? members, IEnumerable<KeyValuePair<string, string>>? expressions)
+    {
+      var sb = new StringBuilder($"{this._restBase}{path}");
+      char separator = '?';
+
+      if (!string.IsNullOrEmpty(ocl))
+      {
+        sb.Append(separator).Append("ocl=").Append(Uri.EscapeDataString(ocl));
+        separator = '&';
+      }
+
+      if (members != null)
+      {
+        var memberList = members.ToList();
+        if (memberList.Count > 0)
+        {
+          sb.Append(separator).Append("result_members=").Append(Uri.EscapeDataString(string.Join(",", memberList)));
+          separator = '&';
+        }
+      }
+
+      if (expressions != null)
+      {
+        foreach (var expression in expressions)
+        {
+          sb.Append(separator)
+            .Append("result_ocl:")
+            .Append(Uri.EscapeDataString(expression.Key))
+            .Append('=')
+            .Append(Uri.EscapeDataString(expression.Value));
+          separator = '&';
+        }
+      }
+
+      return sb.ToString();
+    }
+
+    private static List<VertecResultObject> Materialize(JsonElement root)
+    {
+      var results = new List<VertecResultObject>();
+
+      // A collection query returns an array; a single-object query (e.g. currentuser) returns an object.
+      // Some Vertec versions wrap the array in a "data" property, so handle that defensively.
+      if (root.ValueKind == JsonValueKind.Array)
+      {
+        foreach (var element in root.EnumerateArray())
+        {
+          results.Add(ToResultObject(element));
+        }
+      }
+      else if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
+      {
+        foreach (var element in data.EnumerateArray())
+        {
+          results.Add(ToResultObject(element));
+        }
+      }
+      else if (root.ValueKind == JsonValueKind.Object)
+      {
+        results.Add(ToResultObject(root));
+      }
+
+      return results;
+    }
+
+    private static VertecResultObject ToResultObject(JsonElement element)
+    {
+      var result = new VertecResultObject();
+      if (element.ValueKind == JsonValueKind.Object)
+      {
+        foreach (var property in element.EnumerateObject())
+        {
+          result.Values[property.Name] = StringifyValue(property.Value);
+        }
+      }
+
+      return result;
+    }
+
+    // Members can be strings (text, dates) or numbers (minutenInt). Normalize everything to a string so callers
+    // can keep treating values the way they treated XML InnerText.
+    private static string? StringifyValue(JsonElement element)
+    {
+      return element.ValueKind switch
+      {
+        JsonValueKind.String => element.GetString(),
+        JsonValueKind.Null => null,
+        JsonValueKind.Object or JsonValueKind.Array => element.GetRawText(),
+        _ => element.GetRawText(),
+      };
+    }
+
+    public static string GetVertecApiToken()
+    {
+      return ReadSecret("Vertec API token:");
+    }
+
+    private static string ReadSecret(string prompt)
+    {
+      var secret = new StringBuilder();
+      Console.Write(prompt);
       ConsoleKeyInfo key;
 
       do
@@ -52,51 +190,18 @@ namespace eos.core.vertec.requests
 
         if (!char.IsControl(key.KeyChar))
         {
-          pass.Append(key.KeyChar);
+          secret.Append(key.KeyChar);
         }
         else
         {
-          if (key.Key == ConsoleKey.Backspace && pass.Length > 0)
+          if (key.Key == ConsoleKey.Backspace && secret.Length > 0)
           {
-            pass.Remove(pass.Length - 1, 1);
+            secret.Remove(secret.Length - 1, 1);
           }
         }
       } while (key.Key != ConsoleKey.Enter);
       Console.WriteLine();
-      string vertecPassword = pass.ToString();
-      return vertecPassword;
-    }
-
-    public static string RemoveIllegalXmlCharacters(string xml)
-    {
-      return Regex.Replace(xml, "[\x00-\x08\x0B\x0C\x0E-\x1F]", string.Empty, RegexOptions.Compiled);
-    }
-
-    public async Task<XmlDocument> Execute(VertecRequest request)
-    {
-      await this.EnsureLoggedIn();
-      request.Token = this._jsonWebToken;
-
-      var result = await this._httpClient.PostAsync($"{this._vertecConfig.BaseUrl}/xml", new StringContent(request.ToString(), Encoding.UTF8));
-
-      string xmlOut = await result.Content.ReadAsStringAsync();
-
-      // this shouldn't be necessary but i've seen Vertec produce illegal XML characters and filtering them out
-      // seems to be the easiest way to deal with this problem considering we cannot change their source code
-      xmlOut = RemoveIllegalXmlCharacters(xmlOut);
-
-      var xmlDoc = new XmlDocument();
-      try
-      {
-        xmlDoc.Load(new MemoryStream(Encoding.UTF8.GetBytes(xmlOut)));
-      }
-      catch (Exception)
-      {
-        Console.WriteLine(xmlOut);
-        throw;
-      }
-
-      return xmlDoc;
+      return secret.ToString();
     }
   }
 }

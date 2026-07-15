@@ -1,6 +1,7 @@
 ﻿using System.Globalization;
 using System.Text.RegularExpressions;
 using eos.core.configuration;
+using eos.core.tempo;
 using eos.core.vertec.cache.holidays;
 using eos.core.vertec.cache.presence;
 using eos.core.vertec.cache.userinfo;
@@ -12,6 +13,7 @@ namespace eos.core.vertec
 {
   public class VertecInterface
   {
+    private readonly Configuration _configuration;
     private readonly VertecConfig _vertecConfig;
     private readonly Dictionary<string, Regex> _regexCache;
     private readonly WorkLogCacheManager _workLogCacheManager;
@@ -21,6 +23,7 @@ namespace eos.core.vertec
 
     public VertecInterface(Configuration configuration)
     {
+      this._configuration = configuration;
       this._vertecConfig = configuration.Get<VertecConfig>();
       var vertecRequestManager = new VertecRequestsManager(configuration);
       this._workLogCacheManager = new WorkLogCacheManager(configuration, vertecRequestManager);
@@ -44,6 +47,61 @@ namespace eos.core.vertec
         }
       }
       return cache;
+    }
+
+    public async Task ImportFromExcel(string filePath)
+    {
+      var (from, to, entries) = ExcelImporter.Import(filePath);
+      string fromFormatted = FormatDay(from);
+      string toFormatted = FormatDay(to);
+
+      // Iterate over all months in the range
+      var current = new DateTime(from.Year, from.Month, 1);
+      var end = new DateTime(to.Year, to.Month, 1);
+      int totalImported = 0;
+
+      while (current <= end)
+      {
+        var key = new WorkLogCacheKey { Year = current.Year, Month = current.Month };
+
+        // Load existing entries (from cache file only)
+        List<WorkLogEntry> existing;
+        string cachePath = _workLogCacheManager.GetFilePath(key);
+        if (File.Exists(cachePath))
+        {
+          existing = await _workLogCacheManager.GetData(key);
+        }
+        else
+        {
+          existing = new List<WorkLogEntry>();
+        }
+
+        // Remove entries in the import date range
+        existing.RemoveAll(e =>
+          string.Compare(e.Date, fromFormatted, StringComparison.InvariantCulture) >= 0
+          && string.Compare(e.Date, toFormatted, StringComparison.InvariantCulture) <= 0
+        );
+
+        // Add imported entries for this month
+        var monthEntries = entries
+          .Where(e =>
+          {
+            var date = ParseDay(e.Date);
+            return date.Year == current.Year && date.Month == current.Month;
+          })
+          .ToList();
+
+        existing.AddRange(monthEntries);
+        totalImported += monthEntries.Count;
+
+        // Sort and save
+        existing = existing.OrderBy(e => e.Date).ThenBy(e => e.CreaDate).ToList();
+        await _workLogCacheManager.SetData(key, existing);
+
+        current = current.AddMonths(1);
+      }
+
+      Console.WriteLine($"Imported {totalImported} entries for {fromFormatted} to {toFormatted}");
     }
 
     public async Task UpdateMonth(int year, int month)
@@ -184,7 +242,14 @@ namespace eos.core.vertec
         .ToList();
     }
 
-    private async Task<List<WorkLogEntry>> FilterWorkLogEntries(string textFilter, string regexFilter, DateTime? from, DateTime? to)
+    private async Task<List<WorkLogEntry>> FilterWorkLogEntries(
+      string textFilter,
+      string regexFilter,
+      DateTime? from,
+      DateTime? to,
+      string projectFilter = null,
+      string phaseFilter = null
+    )
     {
       var unfiltered = await LoadWorkLogCacheInRange(from, to);
       string fromFormatted = FormatDay(from);
@@ -200,6 +265,16 @@ namespace eos.core.vertec
           }
 
           if (toFormatted != null && string.Compare(toFormatted, entry.Date, StringComparison.InvariantCulture) < 0)
+          {
+            return false;
+          }
+
+          if (projectFilter != null && entry.Project.IndexOf(projectFilter, StringComparison.InvariantCulture) == -1)
+          {
+            return false;
+          }
+
+          if (phaseFilter != null && entry.Phase.IndexOf(phaseFilter, StringComparison.InvariantCulture) == -1)
           {
             return false;
           }
@@ -276,6 +351,86 @@ namespace eos.core.vertec
           );
         }
       }
+    }
+
+    public async Task CompareTempo(string project, string phase, DateTime? from, DateTime? to)
+    {
+      Console.WriteLine("Comparing Vertec hours (for the given project/phase) against Tempo hours");
+
+      var vertecByDay = (await FilterWorkLogEntries(null, null, from, to, project, phase))
+        .GroupBy(o => o.Date)
+        .ToDictionary(g => g.Key, g => Math.Round(g.Sum(o => o.Hours), 5));
+
+      var tempo = new TempoInterface(this._configuration);
+      var tempoByDay = (await tempo.GetWorkLogEntriesInRange(from, to))
+        .GroupBy(o => o.Date)
+        .ToDictionary(g => g.Key, g => Math.Round(g.Sum(o => o.Hours), 5));
+
+      var days = vertecByDay.Keys.Union(tempoByDay.Keys).OrderBy(o => o, StringComparer.InvariantCulture).ToList();
+      decimal totalVertec = 0m;
+      decimal totalTempo = 0m;
+      foreach (var day in days)
+      {
+        vertecByDay.TryGetValue(day, out decimal vertecHours);
+        tempoByDay.TryGetValue(day, out decimal tempoHours);
+        totalVertec += vertecHours;
+        totalTempo += tempoHours;
+
+        if (vertecHours != tempoHours)
+        {
+          var date = ParseDay(day);
+          Console.WriteLine(
+            $"- {date.Day:D2}.{date.Month:D2}.{date.Year:D4} : vertec {vertecHours.ToString(CultureInfo.InvariantCulture)}h, "
+              + $"tempo {tempoHours.ToString(CultureInfo.InvariantCulture)}h, diff {(vertecHours - tempoHours).ToString(CultureInfo.InvariantCulture)}h"
+          );
+        }
+      }
+
+      Console.WriteLine(
+        $"\nTotal: vertec {totalVertec.ToString("N2", CultureInfo.InvariantCulture)}h, "
+          + $"tempo {totalTempo.ToString("N2", CultureInfo.InvariantCulture)}h, diff {(totalVertec - totalTempo).ToString("N2", CultureInfo.InvariantCulture)}h"
+      );
+    }
+
+    public async Task CountAwayMeals(DateTime? from, DateTime? to)
+    {
+      var filteredPresenceEntries = (await FilterPresenceEntries(null, null, from, to))
+        .GroupBy(o =>
+        {
+          var time = ParseDay(o.From);
+          var day = new DateTime(time.Year, time.Month, time.Day);
+          return day;
+        })
+        .ToDictionary(g => g.Key, g => g.ToList())
+        .Values;
+
+      var result = 0;
+      foreach (var presences in filteredPresenceEntries)
+      {
+        var noon = ParseTime(presences.First().From).Date.AddHours(12);
+        double? shortestDistanceToNoon = null;
+        bool? isAwayFromHome = null;
+        for (var index = 0; index < presences.Count - 1; ++index)
+        {
+          var prev = presences[index];
+          var next = presences[index + 1];
+          var dist0 = (ParseTime(prev.To) - noon).TotalMilliseconds;
+          var dist1 = (ParseTime(next.From) - noon).TotalMilliseconds;
+          var distanceToNoon = Math.Min(Math.Abs(dist0), Math.Abs(dist1));
+          if (shortestDistanceToNoon == null || distanceToNoon < shortestDistanceToNoon)
+          {
+            shortestDistanceToNoon = distanceToNoon;
+            isAwayFromHome = prev.Text != null && next.Text != null && !prev.Text.Contains("@home") && !next.Text.Contains("@home");
+          }
+        }
+
+        if (isAwayFromHome.HasValue && isAwayFromHome.Value)
+        {
+          ++result;
+        }
+      }
+
+      Console.WriteLine("Meals away from home: " + result);
     }
 
     public async Task ListWorkLogEntries(string textFilter, string regexFilter, DateTime? from, DateTime? to)
@@ -394,9 +549,9 @@ namespace eos.core.vertec
 
     public static DateTime ParseDay(string s)
     {
-      if (Regex.Match(s, @"\d{4}-\d{2}-\d{2}").Success)
+      if (Regex.Match(s, @"^\d{4}-\d{2}-\d{2}(T.*$)?$").Success)
       {
-        int[] date = s.Split("-").Select(int.Parse).ToArray();
+        int[] date = s.Split("-").Select((s, i) => i == 2 ? s[..2] : s).Select(int.Parse).ToArray();
         return new DateTime(date[0], date[1], date[2]);
       }
       else if (Regex.Match(s, @"\d{2}.\d{2}.\d{4}").Success)
@@ -410,13 +565,13 @@ namespace eos.core.vertec
       }
     }
 
-    public static DateTime ParseTime(string s) // 2021-02-04T13:41:00
+    private static DateTime ParseTime(string s) // 2021-02-04T13:41:00
     {
-      var regex = new Regex(@"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})");
+      var regex = new Regex(@"^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2}))?$");
       var match = regex.Match(s);
       if (match.Success)
       {
-        int[] date = match.Groups.Values.Skip(1).Select(g => g.Value).Select(int.Parse).ToArray();
+        int[] date = match.Groups.Values.Skip(1).Select(g => g.Value).Select(v => v.Length > 0 ? int.Parse(v) : 0).ToArray();
         return new DateTime(date[0], date[1], date[2], date[3], date[4], date[5]);
       }
       else

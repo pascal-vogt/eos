@@ -2,9 +2,16 @@
 
 This is just a bunch of command line functionalities that are useful to me, and might be to others as well.
 
-This is how I build it (you might have to select different options depending on your OS):
+This is how I build it (you might have to select different options depending on your OS).
+
+Windows:
 ```
-dotnet publish --framework net8.0 --output C:/data/repo/tools/eos --runtime win-x64 --self-contained true
+dotnet publish --framework net8.0 --output C:/data/repos/tools/eos --runtime win-x64 --self-contained true
+```
+
+OSX:
+```
+dotnet publish --framework net8.0 --output ~/tools/eos --runtime osx-arm64 --self-contained true
 ```
 
 ## Config
@@ -40,7 +47,7 @@ eos vertec --aggregate --from 10.01.2021
 The default aggregation key is the project name, but it can be changed using `eos.config`:
 ```
 {
-  "AggregationConfig": [
+  "VertecAggregationConfig": [
     {
       "Key": "Project,Phase,Description",
       "Match": "^.*(EOS |EOS-).*$",

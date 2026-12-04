@@ -6,12 +6,12 @@ This is how I build it (you might have to select different options depending on 
 
 Windows:
 ```
-dotnet publish --framework net8.0 --output C:/data/repos/tools/eos --runtime win-x64 --self-contained true
+dotnet publish --framework net10.0 --output C:/data/repos/tools/eos --runtime win-x64 --self-contained true
 ```
 
 OSX:
 ```
-dotnet publish --framework net8.0 --output ~/tools/eos --runtime osx-arm64 --self-contained true
+dotnet publish --framework net10.0 --output ~/tools/eos --runtime osx-arm64 --self-contained true
 ```
 
 ## Config
